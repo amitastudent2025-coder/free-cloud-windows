@@ -1,0 +1,95 @@
+name: Windows PIM Automation Workstation
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # Pin the OS instead of using windows-latest so the runner does not
+    # silently move to a different Windows Server image in a future migration.
+    runs-on: windows-2025
+    timeout-minutes: 360
+
+    steps:
+      # ============================================================
+      # 0. IDENTIFY THE RUNNER OS
+      # ============================================================
+      - name: 0. Show Windows Runner Information
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          $os = Get-CimInstance Win32_OperatingSystem
+          $computer = Get-CimInstance Win32_ComputerSystem
+
+          Write-Host "OS          : $($os.Caption)"
+          Write-Host "Version     : $($os.Version)"
+          Write-Host "Build       : $($os.BuildNumber)"
+          Write-Host "Architecture: $($os.OSArchitecture)"
+          Write-Host "Computer    : $($computer.Name)"
+
+          if ($os.OSArchitecture -notmatch '64') {
+            throw 'This workflow requires a 64-bit Windows runner.'
+          }
+
+      # ============================================================
+      # 1. ENABLE RDP
+      # ============================================================
+      - name: 1. Enable Remote Desktop & Firewall
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          Set-ItemProperty `
+            -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' `
+            -Name 'fDenyTSConnections' `
+            -Value 0
+
+          Set-Service -Name TermService -StartupType Automatic
+          Start-Service -Name TermService
+
+          Enable-NetFirewallRule -DisplayGroup 'Remote Desktop'
+
+          Write-Host 'Remote Desktop is enabled.'
+
+      # ============================================================
+      # 2. CREATE RDP USER
+      # ============================================================
+      - name: 2. Create RDP User
+        shell: powershell
+        env:
+          RDP_PASSWORD: ${{ secrets.RDP_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          if ([string]::IsNullOrWhiteSpace($env:RDP_PASSWORD)) {
+            throw 'GitHub secret RDP_PASSWORD is missing or empty.'
+          }
+
+          $securePassword = ConvertTo-SecureString `
+            $env:RDP_PASSWORD `
+            -AsPlainText `
+            -Force
+
+          $user = Get-LocalUser -Name 'saeedzaman' -ErrorAction SilentlyContinue
+
+          if ($null -eq $user) {
+            New-LocalUser `
+              -Name 'saeedzaman' `
+              -Password $securePassword `
+              -PasswordNeverExpires `
+              -Description 'PIM Automation Workstation RDP user'
+          }
+          else {
+            Set-LocalUser -Name 'saeedzaman' -Password $securePassword
+          }
+
+          $user = Get-LocalUser -Name 'saeedzaman'
+          $adminMembers = Get-LocalGroupMember -Group 'Administrators'
+
+          if ($adminMembers.SID.Value -notcontains $user.SID.Value) {
+            Add-LocalGroupMember -Group 'Administrators' -Member 'saeedzaman'
+          }
