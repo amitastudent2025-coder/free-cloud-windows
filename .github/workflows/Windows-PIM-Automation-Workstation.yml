@@ -1,95 +1,109 @@
-name: Windows PIM Automation Workstation
+}
 
-on:
-  workflow_dispatch:
+          Write-Host ''
+          Write-Host '============================================'
+          Write-Host ' OPENCODE DESKTOP INSTALLED SUCCESSFULLY'
+          Write-Host " User      : saeedzaman"
+          Write-Host " Executable: $($openCodeExe.FullName)"
+          Write-Host '============================================'
 
-permissions:
-  contents: read
-
-jobs:
-  build:
-    # Pin the OS instead of using windows-latest so the runner does not
-    # silently move to a different Windows Server image in a future migration.
-    runs-on: windows-2025
-    timeout-minutes: 360
-
-    steps:
       # ============================================================
-      # 0. IDENTIFY THE RUNNER OS
+      # 14. VERIFY DEVELOPMENT TOOLS
       # ============================================================
-      - name: 0. Show Windows Runner Information
+      - name: 14. Verify Development Tools
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
 
-          $os = Get-CimInstance Win32_OperatingSystem
-          $computer = Get-CimInstance Win32_ComputerSystem
+          Write-Host '========== WINDOWS =========='
+          Get-CimInstance Win32_OperatingSystem |
+            Select-Object Caption, Version, BuildNumber, OSArchitecture |
+            Format-List
 
-          Write-Host "OS          : $($os.Caption)"
-          Write-Host "Version     : $($os.Version)"
-          Write-Host "Build       : $($os.BuildNumber)"
-          Write-Host "Architecture: $($os.OSArchitecture)"
-          Write-Host "Computer    : $($computer.Name)"
+          Write-Host '========== TOOLCHAIN =========='
+          python --version
+          node --version
+          npm --version
+          pnpm --version
+          git --version
+          gh --version
+          jq --version
 
-          if ($os.OSArchitecture -notmatch '64') {
-            throw 'This workflow requires a 64-bit Windows runner.'
+          Write-Host ''
+          Write-Host '========== PYTHON =========='
+          & 'D:\PIM\.venv\Scripts\python.exe' --version
+
+          Write-Host ''
+          Write-Host '========== PIM PACKAGES =========='
+          & 'D:\PIM\.venv\Scripts\python.exe' -m pip list
+
+          Write-Host ''
+          Write-Host '========== OPENCODE DESKTOP =========='
+          $localUser = Get-LocalUser -Name 'saeedzaman'
+          $userProfile = Get-CimInstance Win32_UserProfile |
+            Where-Object { $_.SID -eq $localUser.SID.Value } |
+            Select-Object -First 1
+
+          $openCodeExe = Get-ChildItem `
+            -Path (Join-Path $userProfile.LocalPath 'AppData\Local\Programs') `
+            -Filter 'OpenCode.exe' `
+            -File `
+            -Recurse `
+            -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+
+          if ($null -eq $openCodeExe) {
+            throw 'OpenCode Desktop verification failed.'
           }
 
+          Write-Host "OpenCode Desktop: $($openCodeExe.FullName)"
+
       # ============================================================
-      # 1. ENABLE RDP
+      # 15. CREATE PIM WORKSPACE
       # ============================================================
-      - name: 1. Enable Remote Desktop & Firewall
+      - name: 15. Create PIM Workspace
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
 
-          Set-ItemProperty `
-            -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' `
-            -Name 'fDenyTSConnections' `
-            -Value 0
+          $folders = @(
+            'D:\PIM\data',
+            'D:\PIM\data\pdf',
+            'D:\PIM\data\excel',
+            'D:\PIM\data\csv',
+            'D:\PIM\data\raw',
+            'D:\PIM\data\processed',
+            'D:\PIM\backend',
+            'D:\PIM\frontend',
+            'D:\PIM\scripts',
+            'D:\PIM\exports',
+            'D:\PIM\logs',
+            'D:\PIM\rag',
+            'D:\PIM\installers'
+          )
 
-          Set-Service -Name TermService -StartupType Automatic
-          Start-Service -Name TermService
+          foreach ($folder in $folders) {
+            New-Item -ItemType Directory -Force -Path $folder | Out-Null
+          }
 
-          Enable-NetFirewallRule -DisplayGroup 'Remote Desktop'
-
-          Write-Host 'Remote Desktop is enabled.'
+          Write-Host 'PIM workspace folders created.'
 
       # ============================================================
-      # 2. CREATE RDP USER
+      # 16. KEEP WORKSTATION ALIVE
       # ============================================================
-      - name: 2. Create RDP User
+      - name: 16. Keep Workstation Alive
         shell: powershell
-        env:
-          RDP_PASSWORD: ${{ secrets.RDP_PASSWORD }}
         run: |
           $ErrorActionPreference = 'Stop'
 
-          if ([string]::IsNullOrWhiteSpace($env:RDP_PASSWORD)) {
-            throw 'GitHub secret RDP_PASSWORD is missing or empty.'
-          }
+          # The job timeout is 360 minutes. Keep this loop slightly shorter
+          # so setup time and shutdown overhead do not exceed the job limit.
+          $keepAliveMinutes = 345
 
-          $securePassword = ConvertTo-SecureString `
-            $env:RDP_PASSWORD `
-            -AsPlainText `
-            -Force
+          for ($minute = 1; $minute -le $keepAliveMinutes; $minute++) {
+            Start-Sleep -Seconds 60
 
-          $user = Get-LocalUser -Name 'saeedzaman' -ErrorAction SilentlyContinue
-
-          if ($null -eq $user) {
-            New-LocalUser `
-              -Name 'saeedzaman' `
-              -Password $securePassword `
-              -PasswordNeverExpires `
-              -Description 'PIM Automation Workstation RDP user'
-          }
-          else {
-            Set-LocalUser -Name 'saeedzaman' -Password $securePassword
-          }
-
-          $user = Get-LocalUser -Name 'saeedzaman'
-          $adminMembers = Get-LocalGroupMember -Group 'Administrators'
-
-          if ($adminMembers.SID.Value -notcontains $user.SID.Value) {
-            Add-LocalGroupMember -Group 'Administrators' -Member 'saeedzaman'
+            if ($minute % 5 -eq 0) {
+              Write-Host "[$minute/$keepAliveMinutes] PIM workstation is running..."
+            }
           }
